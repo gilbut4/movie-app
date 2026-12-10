@@ -251,7 +251,9 @@ def analyze_latest_audience(df):
         how="left"
     )
 
-    latest["누적 관객 수"] = latest["누적 관객 수"].astype(int)
+    latest["누적 관객 수"] = (
+        latest["누적 관객 수"].astype(int)
+    )
 
     return latest
 
@@ -360,6 +362,7 @@ def analyze_weekly_winners(df, periods):
                 ).days == 7
 
         if current_winner is None:
+
             current_streak = 0
             previous_winner_code = None
 
@@ -451,7 +454,7 @@ def analyze_top_winners(winner_df):
 
 
 # ==================================================
-# 10. 수집 설정
+# 10. 데이터 수집 설정
 # ==================================================
 
 st.subheader("데이터 수집")
@@ -757,20 +760,21 @@ else:
 
     audience_table = top_movies.copy()
 
+    # 기존 API의 '순위' 열과 이름이 겹치지 않도록 변경
     audience_table.insert(
         0,
-        "순위",
+        "누적 관객 수 순위",
         range(1, len(audience_table) + 1)
     )
 
-    audience_table["개봉일"] = audience_table["개봉일"].apply(
-        format_date
+    audience_table["개봉일"] = (
+        audience_table["개봉일"].apply(format_date)
     )
 
     st.dataframe(
         audience_table[
             [
-                "순위",
+                "누적 관객 수 순위",
                 "영화 이름",
                 "개봉일",
                 "집계 기간",
@@ -784,8 +788,8 @@ else:
 
     chart_df = top_movies.copy()
 
-    chart_df["개봉일 표시"] = chart_df["개봉일"].apply(
-        format_date
+    chart_df["개봉일 표시"] = (
+        chart_df["개봉일"].apply(format_date)
     )
 
     fig = px.bar(
@@ -825,7 +829,10 @@ else:
         height=550
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
 
 
 # ==================================================
@@ -855,8 +862,8 @@ else:
         range(1, len(winner_table) + 1)
     )
 
-    winner_table["개봉일"] = winner_table["개봉일"].apply(
-        format_date
+    winner_table["개봉일"] = (
+        winner_table["개봉일"].apply(format_date)
     )
 
     st.dataframe(
@@ -879,8 +886,8 @@ else:
 
     chart_df = top_winners.copy()
 
-    chart_df["개봉일 표시"] = chart_df["개봉일"].apply(
-        format_date
+    chart_df["개봉일 표시"] = (
+        chart_df["개봉일"].apply(format_date)
     )
 
     chart_df = chart_df.sort_values(
@@ -927,11 +934,14 @@ else:
         )
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
 
 
 # ==================================================
-# 19. 누적 관객 수와 1위 기록 통합 분석
+# 19. 누적 관객 수와 주간 1위 기록 비교
 # ==================================================
 
 st.divider()
@@ -942,27 +952,34 @@ st.write(
     "관계를 산점도로 비교합니다."
 )
 
-# 영화 코드 기준으로 최신 관객 수와 1위 기록 결합
 if latest_movies.empty:
 
     comparison_df = pd.DataFrame()
 
 else:
 
-    comparison_df = latest_movies.merge(
-        all_winners[
-            [
-                "영화 코드",
-                "전체 1위 횟수",
-                "가장 긴 연속 1위 기간"
-            ]
-        ] if not all_winners.empty else pd.DataFrame(
+    if all_winners.empty:
+
+        winner_columns = pd.DataFrame(
             columns=[
                 "영화 코드",
                 "전체 1위 횟수",
                 "가장 긴 연속 1위 기간"
             ]
-        ),
+        )
+
+    else:
+
+        winner_columns = all_winners[
+            [
+                "영화 코드",
+                "전체 1위 횟수",
+                "가장 긴 연속 1위 기간"
+            ]
+        ]
+
+    comparison_df = latest_movies.merge(
+        winner_columns,
         on="영화 코드",
         how="left"
     )
@@ -1019,7 +1036,7 @@ else:
         audience_leader_code == streak_leader_code
     )
 
-    # 그래프 상단 안내 문구
+    # 두 기준의 1위 영화 비교
     if same_leader:
 
         st.info(
@@ -1039,7 +1056,7 @@ else:
             f"{streak_leader['영화 이름']}입니다."
         )
 
-    # 영화별 강조 구분
+    # 강조할 영화 구분
     def get_highlight_category(row):
 
         is_audience_leader = (
@@ -1066,12 +1083,12 @@ else:
         axis=1
     )
 
-    # 점 크기가 0이 되는 것을 방지하기 위한 시각화용 값
+    # 전체 1위 횟수에 따라 점 크기 설정
     comparison_df["점 크기"] = (
         comparison_df["전체 1위 횟수"].clip(lower=1)
     )
 
-    # 산점도
+    # 산점도 생성
     fig = px.scatter(
         comparison_df,
         x="누적 관객 수",
@@ -1144,7 +1161,7 @@ else:
         use_container_width=True
     )
 
-    # 비교 기준별 대표 영화 정보
+    # 대표 영화 비교
     st.subheader("두 지표의 대표 영화")
 
     col1, col2 = st.columns(2)
@@ -1176,7 +1193,7 @@ else:
             + "주"
         )
 
-    # 통합 비교 데이터 표
+    # 통합 비교표
     st.subheader("영화별 통합 비교표")
 
     comparison_table = comparison_df.sort_values(
