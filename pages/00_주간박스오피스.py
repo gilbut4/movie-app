@@ -8,9 +8,9 @@ from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 
 
-# --------------------------------------------------
-# 기본 설정
-# --------------------------------------------------
+# ==================================================
+# 1. 기본 설정
+# ==================================================
 
 st.set_page_config(
     page_title="주간 박스오피스 분석",
@@ -26,13 +26,13 @@ API_URL = (
     "searchWeeklyBoxOfficeList.json"
 )
 
-st.title("🎬 주간 박스오피스 분석")
+st.title("주간 박스오피스 분석")
 st.caption("영화진흥위원회 KOBIS 주간 박스오피스 데이터")
 
 
-# --------------------------------------------------
-# API 키 확인
-# --------------------------------------------------
+# ==================================================
+# 2. API 키 확인
+# ==================================================
 
 try:
     API_KEY = st.secrets["KOBIS_KEY"]
@@ -45,12 +45,11 @@ except Exception:
     st.stop()
 
 
-# --------------------------------------------------
-# 데이터 변환 함수
-# --------------------------------------------------
+# ==================================================
+# 3. 데이터 변환 함수
+# ==================================================
 
 def convert_number(value):
-    """숫자 문자열을 정수로 변환"""
     try:
         if value is None or value == "":
             return None
@@ -62,7 +61,6 @@ def convert_number(value):
 
 
 def parse_date(value):
-    """날짜 문자열을 date 객체로 변환"""
     if not value:
         return None
 
@@ -78,12 +76,6 @@ def parse_date(value):
 
 
 def parse_show_range(show_range):
-    """
-    KOBIS 집계 기간을 시작일과 종료일로 변환.
-
-    예: 2026-12-07~2026-12-13
-    """
-
     if not show_range:
         return None, None
 
@@ -92,10 +84,10 @@ def parse_show_range(show_range):
     if len(parts) != 2:
         return None, None
 
-    start_date = parse_date(parts[0].strip())
-    end_date = parse_date(parts[1].strip())
-
-    return start_date, end_date
+    return (
+        parse_date(parts[0].strip()),
+        parse_date(parts[1].strip())
+    )
 
 
 def format_date(value):
@@ -108,25 +100,12 @@ def format_date(value):
     return str(value)
 
 
-def format_period(start_date, end_date, fallback="-"):
-    if start_date and end_date:
-        return (
-            f"{start_date.strftime('%Y-%m-%d')} ~ "
-            f"{end_date.strftime('%Y-%m-%d')}"
-        )
-
-    return fallback
-
-
-def safe_int(value):
-    return int(value) if pd.notna(value) else 0
-
-
-# --------------------------------------------------
-# KOBIS 주간 박스오피스 API 요청
-# --------------------------------------------------
+# ==================================================
+# 4. KOBIS API 요청
+# ==================================================
 
 def get_weekly_boxoffice(target_date):
+
     params = {
         "key": API_KEY,
         "targetDt": target_date.strftime("%Y%m%d"),
@@ -144,21 +123,15 @@ def get_weekly_boxoffice(target_date):
         response.raise_for_status()
 
         data = response.json()
-
         result = data.get("boxOfficeResult", {})
 
         if not result:
             return None, "API 응답에 박스오피스 결과가 없습니다."
 
-        movies = result.get("weeklyBoxOfficeList", [])
-
-        show_range = result.get("showRange", "")
-        year_week = result.get("yearWeekTime", "")
-
         return {
-            "movies": movies,
-            "show_range": show_range,
-            "year_week": year_week,
+            "movies": result.get("weeklyBoxOfficeList", []),
+            "show_range": result.get("showRange", ""),
+            "year_week": result.get("yearWeekTime", ""),
             "target_date": target_date
         }, None
 
@@ -175,11 +148,12 @@ def get_weekly_boxoffice(target_date):
         return None, "데이터 처리 중 오류"
 
 
-# --------------------------------------------------
-# 영화 데이터 정리
-# --------------------------------------------------
+# ==================================================
+# 5. 영화 데이터 정리
+# ==================================================
 
 def process_movies(api_result, period_key):
+
     rows = []
     conversion_errors = 0
 
@@ -200,7 +174,6 @@ def process_movies(api_result, period_key):
         rank = convert_number(movie.get("rank"))
         weekly_audience = convert_number(movie.get("audiCnt"))
         total_audience = convert_number(movie.get("audiAcc"))
-
         open_date = parse_date(movie.get("openDt"))
 
         if rank is None:
@@ -233,11 +206,11 @@ def process_movies(api_result, period_key):
     return rows, conversion_errors
 
 
-# --------------------------------------------------
-# 영화별 누적 관객 수 상위 10편
-# --------------------------------------------------
+# ==================================================
+# 6. 영화별 최신 누적 관객 수 분석
+# ==================================================
 
-def analyze_top_movies(df):
+def analyze_latest_audience(df):
 
     if df.empty:
         return pd.DataFrame()
@@ -247,12 +220,13 @@ def analyze_top_movies(df):
     work = work[
         work["영화 코드"].notna()
         & (work["영화 코드"] != "")
+        & work["누적 관객 수"].notna()
     ]
 
     if work.empty:
         return pd.DataFrame()
 
-    # 영화별 등장 주 수 계산
+    # 영화별 순위표 등장 주 수
     week_counts = (
         work.groupby("영화 코드")["집계 기간 키"]
         .nunique()
@@ -277,44 +251,29 @@ def analyze_top_movies(df):
         how="left"
     )
 
-    latest = latest.dropna(subset=["누적 관객 수"])
-
     latest["누적 관객 수"] = latest["누적 관객 수"].astype(int)
-
-    latest = latest.sort_values(
-        "누적 관객 수",
-        ascending=False
-    ).head(10)
 
     return latest
 
 
-# --------------------------------------------------
-# 집계 기간별 1위 영화 분석
-# --------------------------------------------------
+# ==================================================
+# 7. 영화별 주간 1위 분석
+# ==================================================
 
 def analyze_weekly_winners(df, periods):
-    """
-    집계 기간별 1위 영화를 찾고,
-    영화별 전체 1위 횟수와 최장 연속 1위 기간을 계산한다.
-
-    연속 여부는 실제 집계 종료일 간격이 7일인지 확인한다.
-    수집 실패 또는 누락된 주가 있으면 연속 기간을 끊는다.
-    """
 
     if df.empty or not periods:
         return pd.DataFrame()
 
-    # 실제 수집된 집계 기간을 시간순으로 정렬
     period_list = sorted(
         periods,
-        key=lambda x: (
-            x["end_date"] or x["target_date"],
-            x["start_date"] or x["target_date"]
+        key=lambda p: (
+            p["start_date"] or p["target_date"],
+            p["end_date"] or p["target_date"]
         )
     )
 
-    # 각 집계 기간의 1위 영화 찾기
+    # 각 집계 기간의 1위 영화 확인
     winners = {}
 
     for period in period_list:
@@ -333,7 +292,6 @@ def analyze_weekly_winners(df, periods):
             winners[period_key] = None
             continue
 
-        # 같은 기간에 1위 기록이 여러 개라면 첫 번째 기록 사용
         winner = first_place.iloc[0]
 
         winners[period_key] = {
@@ -342,8 +300,11 @@ def analyze_weekly_winners(df, periods):
             "개봉일": winner["개봉일"]
         }
 
-    # 영화별 전체 1위 횟수 계산
+    # 영화별 전체 1위 횟수
     total_wins = {}
+
+    # 영화별 이름과 개봉일
+    movie_info = {}
 
     for winner in winners.values():
 
@@ -354,77 +315,76 @@ def analyze_weekly_winners(df, periods):
 
         total_wins[code] = total_wins.get(code, 0) + 1
 
-    # 영화별 최장 연속 1위 기간 계산
-    movie_info = {}
+        movie_info[code] = {
+            "영화 이름": winner["영화 이름"],
+            "개봉일": winner["개봉일"]
+        }
 
-    current_streak = {}
+    # 최장 연속 1위 기간 계산
     max_streak = {}
 
+    previous_winner_code = None
     previous_period = None
+    current_streak = 0
 
     for period in period_list:
 
         period_key = period["period_key"]
+        current_winner = winners.get(period_key)
 
-        current_end = period["end_date"]
         current_start = period["start_date"]
+        current_end = period["end_date"]
         current_target = period["target_date"]
 
-        # 이전 기간과 실제로 연속된 주인지 확인
         is_consecutive_period = False
 
         if previous_period is not None:
 
+            previous_start = previous_period["start_date"]
             previous_end = previous_period["end_date"]
             previous_target = previous_period["target_date"]
 
-            if current_start is not None and previous_period["start_date"] is not None:
-                # 주간 집계 기간이 정확히 7일 간격인지 확인
+            if current_start and previous_start:
                 is_consecutive_period = (
-                    current_start - previous_period["start_date"]
+                    current_start - previous_start
                 ).days == 7
 
-            elif current_end is not None and previous_end is not None:
+            elif current_end and previous_end:
                 is_consecutive_period = (
                     current_end - previous_end
                 ).days == 7
 
             else:
-                # 집계 기간 날짜를 얻을 수 없는 경우 기준 날짜 사용
                 is_consecutive_period = (
                     current_target - previous_target
                 ).days == 7
 
-        # 기간이 연속되지 않으면 기존 연속 기록 초기화
-        if not is_consecutive_period:
-            current_streak = {}
-
-        winner = winners.get(period_key)
-
-        # 해당 주에 1위 영화가 없으면 모든 연속 기록 종료
-        if winner is None:
-            current_streak = {}
+        if current_winner is None:
+            current_streak = 0
+            previous_winner_code = None
 
         else:
-            code = winner["영화 코드"]
 
-            # 현재 영화의 연속 1위 횟수 증가
-            current_streak[code] = current_streak.get(code, 0) + 1
+            current_code = current_winner["영화 코드"]
 
-            # 최장 연속 기록 갱신
-            max_streak[code] = max(
-                max_streak.get(code, 0),
-                current_streak[code]
+            if (
+                is_consecutive_period
+                and current_code == previous_winner_code
+            ):
+                current_streak += 1
+            else:
+                current_streak = 1
+
+            max_streak[current_code] = max(
+                max_streak.get(current_code, 0),
+                current_streak
             )
 
-            movie_info[code] = {
-                "영화 이름": winner["영화 이름"],
-                "개봉일": winner["개봉일"]
-            }
+            previous_winner_code = current_code
 
         previous_period = period
 
-    # 결과 데이터프레임 구성
+    # 전체 영화 결과 구성
     rows = []
 
     for code, count in total_wins.items():
@@ -444,7 +404,6 @@ def analyze_weekly_winners(df, periods):
     if result.empty:
         return result
 
-    # 최장 연속 1위 기간 우선, 동률이면 전체 1위 횟수 우선
     result = result.sort_values(
         by=[
             "가장 긴 연속 1위 기간",
@@ -452,16 +411,50 @@ def analyze_weekly_winners(df, periods):
             "영화 이름"
         ],
         ascending=[False, False, True]
-    )
+    ).reset_index(drop=True)
 
-    return result.head(10).reset_index(drop=True)
+    return result
 
 
-# --------------------------------------------------
-# 데이터 수집 설정
-# --------------------------------------------------
+# ==================================================
+# 8. 누적 관객 수 상위 10편
+# ==================================================
 
-st.subheader("📅 데이터 수집")
+def analyze_top_movies(latest_df):
+
+    if latest_df.empty:
+        return pd.DataFrame()
+
+    return latest_df.sort_values(
+        "누적 관객 수",
+        ascending=False
+    ).head(10).copy()
+
+
+# ==================================================
+# 9. 주간 1위 상위 10편
+# ==================================================
+
+def analyze_top_winners(winner_df):
+
+    if winner_df.empty:
+        return pd.DataFrame()
+
+    return winner_df.sort_values(
+        by=[
+            "가장 긴 연속 1위 기간",
+            "전체 1위 횟수",
+            "영화 이름"
+        ],
+        ascending=[False, False, True]
+    ).head(10).copy()
+
+
+# ==================================================
+# 10. 수집 설정
+# ==================================================
+
+st.subheader("데이터 수집")
 
 selected_date = st.date_input(
     "조회 기준 날짜",
@@ -475,9 +468,9 @@ fetch_button = st.button(
 )
 
 
-# --------------------------------------------------
-# 데이터 수집 실행
-# --------------------------------------------------
+# ==================================================
+# 11. 데이터 수집 실행
+# ==================================================
 
 if fetch_button:
 
@@ -490,7 +483,6 @@ if fetch_button:
     conversion_error_count = 0
 
     failed_requests = []
-
     collected_period_keys = set()
 
     progress = st.progress(0)
@@ -510,6 +502,7 @@ if fetch_button:
         api_result, error = get_weekly_boxoffice(target_date)
 
         if error:
+
             fail_count += 1
 
             failed_requests.append({
@@ -527,7 +520,6 @@ if fetch_button:
 
         start_date, end_date = parse_show_range(show_range)
 
-        # 집계 기간을 기준으로 중복 제거
         if show_range:
             period_key = f"range_{show_range}"
 
@@ -537,13 +529,13 @@ if fetch_button:
         else:
             period_key = f"date_{target_date.strftime('%Y%m%d')}"
 
+        # 동일한 집계 기간 중복 제거
         if period_key in collected_period_keys:
             progress.progress((i + 1) / 52)
             continue
 
         collected_period_keys.add(period_key)
 
-        # 집계 기간 정보 저장
         all_periods.append({
             "period_key": period_key,
             "show_range": show_range,
@@ -566,10 +558,8 @@ if fetch_button:
     status.empty()
     progress.empty()
 
-    # 데이터프레임 생성
     result_df = pd.DataFrame(all_rows)
 
-    # 동일 기간·동일 영화 중복 기록 제거
     duplicate_count = 0
 
     if not result_df.empty:
@@ -583,18 +573,16 @@ if fetch_button:
             keep="first"
         )
 
-    # 수집 기간 정렬
     all_periods = sorted(
         all_periods,
-        key=lambda x: (
-            x["end_date"] or x["target_date"],
-            x["start_date"] or x["target_date"]
+        key=lambda p: (
+            p["start_date"] or p["target_date"],
+            p["end_date"] or p["target_date"]
         )
     )
 
     fetched_at = datetime.now(KST)
 
-    # 세션에 데이터 저장
     st.session_state["weekly_rows"] = result_df
     st.session_state["weekly_periods"] = all_periods
 
@@ -614,14 +602,14 @@ if fetch_button:
     st.success("데이터 수집이 완료되었습니다.")
 
 
-# --------------------------------------------------
-# 수집 결과 확인
-# --------------------------------------------------
+# ==================================================
+# 12. 저장된 데이터 확인
+# ==================================================
 
 if "weekly_rows" not in st.session_state:
 
     st.info(
-        "먼저 '최근 52주 데이터 불러오기' 버튼을 눌러 주세요."
+        "먼저 최근 52주 데이터 불러오기 버튼을 눌러 주세요."
     )
 
     st.stop()
@@ -630,16 +618,15 @@ if "weekly_rows" not in st.session_state:
 df = st.session_state["weekly_rows"]
 periods = st.session_state["weekly_periods"]
 stats = st.session_state["weekly_stats"]
-
 fetched_at = st.session_state["weekly_fetched_at"]
 
 
-# --------------------------------------------------
-# 수집 현황
-# --------------------------------------------------
+# ==================================================
+# 13. 수집 현황
+# ==================================================
 
 st.divider()
-st.subheader("📊 데이터 수집 현황")
+st.subheader("데이터 수집 현황")
 
 col1, col2, col3, col4 = st.columns(4)
 
@@ -670,9 +657,9 @@ if stats["실패 목록"]:
         )
 
 
-# --------------------------------------------------
-# 실제 분석 기간 표시
-# --------------------------------------------------
+# ==================================================
+# 14. 실제 분석 기간
+# ==================================================
 
 valid_starts = [
     p["start_date"] for p in periods
@@ -695,22 +682,19 @@ if valid_starts and valid_ends:
     )
 
 else:
-    analysis_start = None
-    analysis_end = None
     analysis_period_text = "집계 기간 확인 불가"
 
-
-st.subheader("🗓️ 실제 분석 기간")
+st.subheader("실제 분석 기간")
 
 st.write(
-    f"**{analysis_period_text}**"
-    f" · 수집된 집계 기간 {len(periods)}주"
+    f"{analysis_period_text} · "
+    f"수집된 집계 기간 {len(periods)}주"
 )
 
 
-# --------------------------------------------------
-# 전체 데이터 확인
-# --------------------------------------------------
+# ==================================================
+# 15. 전체 수집 데이터
+# ==================================================
 
 with st.expander("수집된 전체 주간 박스오피스 데이터"):
 
@@ -742,14 +726,28 @@ with st.expander("수집된 전체 주간 박스오피스 데이터"):
         st.warning("수집된 영화 데이터가 없습니다.")
 
 
-# --------------------------------------------------
-# 분석 1. 누적 관객 수 상위 10편
-# --------------------------------------------------
+# ==================================================
+# 16. 분석 실행
+# ==================================================
+
+latest_movies = analyze_latest_audience(df)
+
+all_winners = analyze_weekly_winners(
+    df,
+    periods
+)
+
+top_movies = analyze_top_movies(latest_movies)
+
+top_winners = analyze_top_winners(all_winners)
+
+
+# ==================================================
+# 17. 누적 관객 수 상위 10편
+# ==================================================
 
 st.divider()
-st.header("🏆 누적 관객 수 상위 10편")
-
-top_movies = analyze_top_movies(df)
+st.header("누적 관객 수 상위 10편")
 
 if top_movies.empty:
 
@@ -766,10 +764,6 @@ else:
     )
 
     audience_table["개봉일"] = audience_table["개봉일"].apply(
-        format_date
-    )
-
-    audience_table["기간 종료일"] = audience_table["기간 종료일"].apply(
         format_date
     )
 
@@ -795,7 +789,10 @@ else:
     )
 
     fig = px.bar(
-        chart_df.sort_values("누적 관객 수", ascending=True),
+        chart_df.sort_values(
+            "누적 관객 수",
+            ascending=True
+        ),
         x="누적 관객 수",
         y="영화 이름",
         orientation="h",
@@ -805,7 +802,7 @@ else:
             "순위표 등장 주 수"
         ],
         title=(
-            f"누적 관객 수 상위 10편"
+            "누적 관객 수 상위 10편"
             f"<br><sup>분석 기간: {analysis_period_text}"
             f" · 수집된 주 수: {len(periods)}주</sup>"
         )
@@ -828,45 +825,29 @@ else:
         height=550
     )
 
-    st.plotly_chart(
-        fig,
-        use_container_width=True
-    )
+    st.plotly_chart(fig, use_container_width=True)
 
 
-# --------------------------------------------------
-# 분석 2. 영화별 1위 횟수와 최장 연속 1위 기간
-# --------------------------------------------------
+# ==================================================
+# 18. 주간 1위 상위 10편
+# ==================================================
 
 st.divider()
-st.header("🥇 영화별 주간 1위 분석")
-
-st.write(
-    "집계 기간마다 1위를 차지한 영화를 찾고, "
-    "영화별 전체 1위 횟수와 최장 연속 1위 기간을 계산합니다."
-)
+st.header("영화별 주간 1위 분석")
 
 st.caption(
-    "연속 1위는 실제 집계 기간이 7일 간격으로 이어지는 경우에만 "
-    "인정합니다. 중간에 수집하지 못한 주가 있으면 연속 기간이 끊깁니다."
+    "실제 집계 기간이 7일 간격으로 이어지고 "
+    "같은 영화가 연속으로 1위를 차지한 경우에만 "
+    "연속 1위로 계산합니다."
 )
 
-winner_top10 = analyze_weekly_winners(
-    df,
-    periods
-)
+if top_winners.empty:
 
-
-if winner_top10.empty:
-
-    st.warning(
-        "주간 1위 기록을 분석할 데이터가 없습니다."
-    )
+    st.warning("주간 1위 기록을 분석할 데이터가 없습니다.")
 
 else:
 
-    # 표에 순위 추가
-    winner_table = winner_top10.copy()
+    winner_table = top_winners.copy()
 
     winner_table.insert(
         0,
@@ -877,8 +858,6 @@ else:
     winner_table["개봉일"] = winner_table["개봉일"].apply(
         format_date
     )
-
-    st.subheader("최장 연속 1위 영화 TOP 10")
 
     st.dataframe(
         winner_table[
@@ -898,11 +877,7 @@ else:
         hide_index=True
     )
 
-    # --------------------------------------------------
-    # Plotly 가로 막대그래프
-    # --------------------------------------------------
-
-    chart_df = winner_top10.copy()
+    chart_df = top_winners.copy()
 
     chart_df["개봉일 표시"] = chart_df["개봉일"].apply(
         format_date
@@ -952,18 +927,302 @@ else:
         )
     )
 
+    st.plotly_chart(fig, use_container_width=True)
+
+
+# ==================================================
+# 19. 누적 관객 수와 1위 기록 통합 분석
+# ==================================================
+
+st.divider()
+st.header("누적 관객 수와 주간 1위 기록 비교")
+
+st.write(
+    "영화별 가장 최근 누적 관객 수와 최장 연속 1위 기간의 "
+    "관계를 산점도로 비교합니다."
+)
+
+# 영화 코드 기준으로 최신 관객 수와 1위 기록 결합
+if latest_movies.empty:
+
+    comparison_df = pd.DataFrame()
+
+else:
+
+    comparison_df = latest_movies.merge(
+        all_winners[
+            [
+                "영화 코드",
+                "전체 1위 횟수",
+                "가장 긴 연속 1위 기간"
+            ]
+        ] if not all_winners.empty else pd.DataFrame(
+            columns=[
+                "영화 코드",
+                "전체 1위 횟수",
+                "가장 긴 연속 1위 기간"
+            ]
+        ),
+        on="영화 코드",
+        how="left"
+    )
+
+    comparison_df["전체 1위 횟수"] = (
+        comparison_df["전체 1위 횟수"]
+        .fillna(0)
+        .astype(int)
+    )
+
+    comparison_df["가장 긴 연속 1위 기간"] = (
+        comparison_df["가장 긴 연속 1위 기간"]
+        .fillna(0)
+        .astype(int)
+    )
+
+    comparison_df["개봉일 표시"] = (
+        comparison_df["개봉일"].apply(format_date)
+    )
+
+    comparison_df["가장 최근 집계 기간"] = (
+        comparison_df["집계 기간"]
+    )
+
+
+if comparison_df.empty:
+
+    st.warning(
+        "두 지표를 비교할 수 있는 영화 데이터가 없습니다."
+    )
+
+else:
+
+    # 누적 관객 수가 가장 많은 영화
+    audience_leader = comparison_df.sort_values(
+        by=["누적 관객 수", "영화 이름"],
+        ascending=[False, True]
+    ).iloc[0]
+
+    # 최장 연속 1위 기간이 가장 긴 영화
+    streak_leader = comparison_df.sort_values(
+        by=[
+            "가장 긴 연속 1위 기간",
+            "전체 1위 횟수",
+            "영화 이름"
+        ],
+        ascending=[False, False, True]
+    ).iloc[0]
+
+    audience_leader_code = audience_leader["영화 코드"]
+    streak_leader_code = streak_leader["영화 코드"]
+
+    same_leader = (
+        audience_leader_code == streak_leader_code
+    )
+
+    # 그래프 상단 안내 문구
+    if same_leader:
+
+        st.info(
+            "두 기준에서 선정된 영화는 같습니다. "
+            f"{audience_leader['영화 이름']}이 "
+            "누적 관객 수와 최장 연속 1위 기간 모두에서 "
+            "가장 높은 기록을 보였습니다."
+        )
+
+    else:
+
+        st.info(
+            "두 기준에서 선정된 영화는 다릅니다. "
+            f"누적 관객 수가 가장 많은 영화는 "
+            f"{audience_leader['영화 이름']}이며, "
+            f"최장 연속 1위 기간이 가장 긴 영화는 "
+            f"{streak_leader['영화 이름']}입니다."
+        )
+
+    # 영화별 강조 구분
+    def get_highlight_category(row):
+
+        is_audience_leader = (
+            row["영화 코드"] == audience_leader_code
+        )
+
+        is_streak_leader = (
+            row["영화 코드"] == streak_leader_code
+        )
+
+        if is_audience_leader and is_streak_leader:
+            return "두 기준 모두 1위"
+
+        if is_audience_leader:
+            return "누적 관객 수 1위"
+
+        if is_streak_leader:
+            return "최장 연속 1위"
+
+        return "기타 영화"
+
+    comparison_df["강조 구분"] = comparison_df.apply(
+        get_highlight_category,
+        axis=1
+    )
+
+    # 점 크기가 0이 되는 것을 방지하기 위한 시각화용 값
+    comparison_df["점 크기"] = (
+        comparison_df["전체 1위 횟수"].clip(lower=1)
+    )
+
+    # 산점도
+    fig = px.scatter(
+        comparison_df,
+        x="누적 관객 수",
+        y="가장 긴 연속 1위 기간",
+        size="점 크기",
+        color="강조 구분",
+        hover_name="영화 이름",
+        custom_data=[
+            "영화 이름",
+            "개봉일 표시",
+            "가장 최근 집계 기간",
+            "누적 관객 수",
+            "전체 1위 횟수",
+            "가장 긴 연속 1위 기간"
+        ],
+        size_max=36,
+        color_discrete_map={
+            "두 기준 모두 1위": "#7B2CBF",
+            "누적 관객 수 1위": "#E76F51",
+            "최장 연속 1위": "#2A9D8F",
+            "기타 영화": "#9AA0A6"
+        },
+        title=(
+            "영화별 누적 관객 수와 최장 연속 1위 기간"
+            f"<br><sup>실제 분석 기간: {analysis_period_text}"
+            f" · 수집된 주 수: {len(periods)}주</sup>"
+        )
+    )
+
+    fig.update_traces(
+        hovertemplate=(
+            "<b>%{customdata[0]}</b><br>"
+            "개봉일: %{customdata[1]}<br>"
+            "가장 최근 집계 기간: %{customdata[2]}<br>"
+            "누적 관객 수: %{customdata[3]:,}명<br>"
+            "전체 1위 주 수: %{customdata[4]}주<br>"
+            "최장 연속 1위 주 수: %{customdata[5]}주"
+            "<extra></extra>"
+        ),
+        marker=dict(
+            line=dict(
+                width=1,
+                color="white"
+            ),
+            opacity=0.85
+        )
+    )
+
+    fig.update_layout(
+        xaxis_title="가장 최근 누적 관객 수 (명)",
+        yaxis_title="최장 연속 1위 주 수",
+        height=700,
+        legend_title_text="영화 구분",
+        hoverlabel=dict(
+            namelength=-1
+        )
+    )
+
+    fig.update_xaxes(
+        separatethousands=True
+    )
+
+    fig.update_yaxes(
+        tickmode="linear",
+        dtick=1
+    )
+
     st.plotly_chart(
         fig,
         use_container_width=True
     )
 
+    # 비교 기준별 대표 영화 정보
+    st.subheader("두 지표의 대표 영화")
 
-# --------------------------------------------------
-# 집계 기간별 1위 기록 확인
-# --------------------------------------------------
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        st.metric(
+            "누적 관객 수 1위",
+            audience_leader["영화 이름"],
+            f"{audience_leader['누적 관객 수']:,}명"
+        )
+
+        st.caption(
+            "개봉일: "
+            + audience_leader["개봉일 표시"]
+        )
+
+    with col2:
+
+        st.metric(
+            "최장 연속 1위 기간 1위",
+            streak_leader["영화 이름"],
+            f"{streak_leader['가장 긴 연속 1위 기간']}주"
+        )
+
+        st.caption(
+            "전체 1위 횟수: "
+            + str(streak_leader["전체 1위 횟수"])
+            + "주"
+        )
+
+    # 통합 비교 데이터 표
+    st.subheader("영화별 통합 비교표")
+
+    comparison_table = comparison_df.sort_values(
+        by="누적 관객 수",
+        ascending=False
+    ).copy()
+
+    comparison_table.insert(
+        0,
+        "누적 관객 수 순위",
+        range(1, len(comparison_table) + 1)
+    )
+
+    comparison_table["개봉일"] = (
+        comparison_table["개봉일"].apply(format_date)
+    )
+
+    st.dataframe(
+        comparison_table[
+            [
+                "누적 관객 수 순위",
+                "영화 이름",
+                "개봉일",
+                "가장 최근 집계 기간",
+                "누적 관객 수",
+                "전체 1위 횟수",
+                "가장 긴 연속 1위 기간",
+                "강조 구분"
+            ]
+        ].rename(
+            columns={
+                "전체 1위 횟수": "전체 1위 주 수",
+                "가장 긴 연속 1위 기간": "최장 연속 1위 주 수"
+            }
+        ),
+        use_container_width=True,
+        hide_index=True
+    )
+
+
+# ==================================================
+# 20. 집계 기간별 1위 기록
+# ==================================================
 
 st.divider()
-st.subheader("📋 집계 기간별 1위 영화")
+st.subheader("집계 기간별 1위 영화")
 
 winner_rows = []
 
@@ -1015,14 +1274,15 @@ if winner_rows:
     )
 
 
-# --------------------------------------------------
-# 안내
-# --------------------------------------------------
+# ==================================================
+# 21. 안내
+# ==================================================
 
 st.divider()
 
 st.caption(
-    "※ 분석 결과는 현재 세션에서 수집한 데이터에 기반합니다. "
-    "API 요청에 실패한 주는 수집된 기간에 포함되지 않으며, "
-    "연속 1위 계산에서도 해당 주를 건너뛰어 연결하지 않습니다."
+    "분석 결과는 현재 세션에서 수집한 데이터에 기반합니다. "
+    "누적 관객 수는 영화별 가장 최근 집계 기간의 기록을 사용하며, "
+    "여러 주의 누적 관객 수를 합산하지 않습니다. "
+    "연속 1위 기간은 실제 집계 기간의 연속 여부를 확인하여 계산합니다."
 )
